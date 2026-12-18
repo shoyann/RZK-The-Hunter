@@ -5,8 +5,8 @@ import argparse
 import json
 from pathlib import Path
 
-from cataloglib import (add_json_arguments, build_idf, load_catalog, positive_int, project_tool,
-                        score_tool, validate_json_arguments)
+from cataloglib import (CatalogIndex, add_json_arguments, load_catalog, positive_int, project_tool,
+                        validate_json_arguments)
 
 RISK_ORDER = {'low': 0, 'guarded': 1, 'restricted': 2}
 
@@ -30,13 +30,15 @@ def main() -> int:
 
     max_risk = 'restricted' if args.include_restricted else args.max_risk
     catalog = load_catalog(args.catalog)
-    idf = build_idf(catalog['tools'])
-    rows = []
-    for tool in catalog['tools']:
-        if RISK_ORDER[tool['risk_tier']] > RISK_ORDER[max_risk]: continue
-        if args.category and tool['category'] not in args.category: continue
-        score = score_tool(tool, args.query, idf=idf)
-        if score > 0: rows.append((score, tool))
+    tools = catalog['tools']
+    cat_filter = set(args.category) if args.category else None
+    allowed = {
+        idx for idx, tool in enumerate(tools)
+        if RISK_ORDER[tool['risk_tier']] <= RISK_ORDER[max_risk]
+        and (cat_filter is None or tool['category'] in cat_filter)
+    }
+    index = CatalogIndex(tools)
+    rows = [(score, tools[idx]) for score, idx in index.query_scores(args.query, allowed=allowed)]
     rows.sort(key=lambda x: (-x[0], x[1]['risk_tier'], x[1]['name'].casefold()))
     rows = rows[:args.top]
 

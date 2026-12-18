@@ -195,6 +195,7 @@ def verify_v2_sherlock_package(errors: list[str]) -> None:
         'scripts/geo_solver.py',
         'scripts/overpass_compiler.py',
         'scripts/osint_probe.py',
+        'scripts/fast_triage.py',
         'tests/test_v2_forensics.py',
         'tests/test_v2_geo_overpass.py',
         'tests/test_v2_probe_and_adjudication.py',

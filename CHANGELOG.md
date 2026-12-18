@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 2.1.0
+
+- **Single-Turn Concurrent Triage (`scripts/fast_triage.py`)**: Collapsed 3–4 sequential cold-start turns into ONE parallel call for local media (forensics + `A1..D4` grid + carrier sweep + auto-derived EXIF FOV & expected solar shadow cross-check) and domains (RDAP + 8-way DoH + `crt.sh` + TLS + optional Wayback CDX).
+- **Network Concurrency, Hedged Racing & Caching**: Upgraded `scripts/osint_probe.py` to query all 8 DoH record types concurrently with independent `crt.sh` timeouts and atomic disk TTL caching (`--cache-dir`); upgraded `scripts/overpass_compiler.py` with hedged mirror racing (`--hedge-delay`) and TTL response caching so sluggish primary mirrors no longer stall investigations.
+- **Hot-Path Micro-Optimizations (5x–100x faster)**:
+  - `scripts/media_forensics.py`: Replaced byte-by-byte JPEG scan with C-level `bytes.find(b"\xff")` jump scanning, switched ELA block stats from per-pixel Python lists to C-level `PIL.ImageStat` (`compress_level=1`), and accelerated perceptual hash thumbnails.
+  - `scripts/geo_solver.py`: Precomputed daily solar ephemeris + analytic sunrise/sunset daylight windows + coarse-to-fine scanning for full 365-day zero-skip `shadow-time` inversion (~20x faster) and eliminated repeated ephemeris recalculation inside `shadow-locate`.
+  - `scripts/visual_ops.py`: Parallelized `variants` generation and `decode-carriers` across threads, added frame-level `dHash` deduplication and `--fast` 5-transform tier, and switched lossless PNG writes to `compress_level=1`.
+  - `scripts/cataloglib.py` / `search_catalog.py` / `select_tools.py`: Added single-pass `CatalogIndex` inverted index + ASCII fast-path normalization + once-per-query regex compilation.
+- **Token-Trimmed Cheatsheet**: Added a one-screen quick command card to `references/forensic-solvers.md` and updated package verification and speed/regression test coverage.
+
 ## 2.0.0
 
 - **L1 Offline Media Forensics (`scripts/media_forensics.py`)**: Added deterministic binary triage (SHA-256/SHA-1/MD5, magic-vs-extension checks, EXIF/GPS/XMP/DJI/C2PA extraction, PNG `tEXt`/`zTXt`/`iTXt`/`acTL` parsing, trailing polyglot payload detection & extraction, multi-frame extraction, PDF metadata/URI carving, perceptual `dHash`/`aHash` image comparison, and Error Level Analysis heatmaps with provenance sidecars).

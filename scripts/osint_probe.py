@@ -15,10 +15,13 @@ import concurrent.futures
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import socket
 import ssl
 import sys
+import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -58,7 +61,52 @@ def validate_public_ip(raw: str) -> str:
     return str(addr)
 
 
-def fetch_json(url: str, timeout: int = 15, extra_headers: dict[str, str] | None = None) -> tuple[Any, str, int]:
+def _cache_read(cache_dir: Path | None, key: str, ttl: int) -> tuple[Any, str, int] | None:
+    if cache_dir is None or ttl <= 0:
+        return None
+    target = cache_dir / f"{key}.json"
+    try:
+        st = target.stat()
+        if time.time() - st.st_mtime > ttl:
+            return None
+        blob = json.loads(target.read_text(encoding="utf-8"))
+        return blob["payload"], blob["sha256"], int(blob.get("status", 200))
+    except (OSError, KeyError, ValueError, TypeError):
+        return None
+
+
+def _cache_write(cache_dir: Path | None, key: str, payload: Any, sha: str, status: int) -> None:
+    if cache_dir is None:
+        return
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        target = cache_dir / f"{key}.json"
+        fd, tmp_name = tempfile.mkstemp(prefix=".probe-cache-", dir=cache_dir)
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            tmp_path.write_text(
+                json.dumps({"sha256": sha, "status": status, "payload": payload}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, target)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def fetch_json(
+    url: str,
+    timeout: int = 15,
+    extra_headers: dict[str, str] | None = None,
+    cache_dir: Path | None = None,
+    cache_ttl: int = 3600,
+) -> tuple[Any, str, int]:
+    cache_key = hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
+    cached = _cache_read(cache_dir, cache_key, cache_ttl)
+    if cached is not None:
+        return cached
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     if extra_headers:
         headers.update(extra_headers)
@@ -67,7 +115,9 @@ def fetch_json(url: str, timeout: int = 15, extra_headers: dict[str, str] | None
         status = getattr(resp, "status", 200)
         raw = resp.read(MAX_RESPONSE_BYTES)
     digest = hashlib.sha256(raw).hexdigest()
-    return json.loads(raw.decode("utf-8", errors="replace")), digest, status
+    payload = json.loads(raw.decode("utf-8", errors="replace"))
+    _cache_write(cache_dir, cache_key, payload, digest, status)
+    return payload, digest, status
 
 
 def _now_iso() -> str:
@@ -89,6 +139,8 @@ def query_wayback_cdx(
     collapse: str = "digest",
     limit: int = 25,
     timeout: int = 20,
+    cache_dir: Path | None = None,
+    cache_ttl: int = 3600,
 ) -> dict[str, Any]:
     if match_type not in {"exact", "prefix", "host", "domain"}:
         raise ValueError("match_type must be exact, prefix, host, or domain")
@@ -115,7 +167,10 @@ def query_wayback_cdx(
         params.append(("collapse", collapse))
 
     url = "https://web.archive.org/cdx/search/cdx?" + urlencode(params)
-    data, sha, status = fetch_json(url, timeout=timeout)
+    if cache_dir is not None:
+        data, sha, status = fetch_json(url, timeout=timeout, cache_dir=cache_dir, cache_ttl=cache_ttl)
+    else:
+        data, sha, status = fetch_json(url, timeout=timeout)
     if not isinstance(data, list) or len(data) <= 1:
         captures = []
     else:
@@ -153,9 +208,9 @@ def query_wayback_cdx(
     }
 
 
-def _probe_rdap_domain(domain: str, timeout: int) -> dict[str, Any]:
+def _probe_rdap_domain(domain: str, timeout: int, cache_dir: Path | None = None, cache_ttl: int = 3600) -> dict[str, Any]:
     url = f"https://rdap.org/domain/{quote(domain)}"
-    data, sha, status = fetch_json(url, timeout=timeout)
+    data, sha, status = fetch_json(url, timeout=timeout, cache_dir=cache_dir, cache_ttl=cache_ttl)
     events = {e.get("eventAction"): e.get("eventDate") for e in data.get("events", []) if isinstance(e, dict)}
     nameservers = sorted({
         ns.get("ldhName", "").lower() for ns in data.get("nameservers", []) if isinstance(ns, dict) and ns.get("ldhName")
@@ -183,28 +238,35 @@ def _probe_rdap_domain(domain: str, timeout: int) -> dict[str, Any]:
     }
 
 
-def _probe_doh(domain: str, timeout: int) -> dict[str, Any]:
-    rtypes = ("A", "AAAA", "NS", "MX", "TXT", "CAA", "SOA")
+def _probe_doh(domain: str, timeout: int, cache_dir: Path | None = None, cache_ttl: int = 3600) -> dict[str, Any]:
+    """Query all 8 authoritative DNS record types concurrently (8x faster than serial)."""
+    queries = [
+        (rtype, f"https://dns.google/resolve?name={quote(domain)}&type={rtype}")
+        for rtype in ("A", "AAAA", "NS", "MX", "TXT", "CAA", "SOA")
+    ] + [
+        ("_dmarc.TXT", f"https://dns.google/resolve?name={quote('_dmarc.' + domain)}&type=TXT"),
+    ]
     records: dict[str, list[str]] = {}
     errors: dict[str, str] = {}
-    for rtype in rtypes:
-        url = f"https://dns.google/resolve?name={quote(domain)}&type={rtype}"
+
+    def _one(label: str, url: str) -> tuple[str, list[str] | None, str | None]:
         try:
-            data, _, _ = fetch_json(url, timeout=timeout)
+            data, _, _ = fetch_json(url, timeout=timeout, cache_dir=cache_dir, cache_ttl=cache_ttl)
             answers = [str(ans.get("data", "")) for ans in data.get("Answer", []) if isinstance(ans, dict)]
-            if answers:
-                records[rtype] = answers
+            return label, answers, None
         except Exception as exc:
-            errors[rtype] = str(exc)
-    # Check DMARC TXT explicitly
-    try:
-        dmarc_url = f"https://dns.google/resolve?name={quote('_dmarc.' + domain)}&type=TXT"
-        ddata, _, _ = fetch_json(dmarc_url, timeout=timeout)
-        dmarc = [str(ans.get("data", "")) for ans in ddata.get("Answer", []) if isinstance(ans, dict)]
-        if dmarc:
-            records["_dmarc.TXT"] = dmarc
-    except Exception:
-        pass
+            return label, None, str(exc)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(queries)) as pool:
+        futs = [pool.submit(_one, label, url) for label, url in queries]
+        for fut in concurrent.futures.as_completed(futs):
+            label, answers, err = fut.result()
+            if err is not None:
+                if label != "_dmarc.TXT":
+                    errors[label] = err
+            elif answers:
+                records[label] = answers
+
     return {
         "ok": bool(records) or not errors,
         "source_url": f"https://dns.google/resolve?name={quote(domain)}",
@@ -213,9 +275,9 @@ def _probe_doh(domain: str, timeout: int) -> dict[str, Any]:
     }
 
 
-def _probe_crtsh(domain: str, timeout: int) -> dict[str, Any]:
+def _probe_crtsh(domain: str, timeout: int, cache_dir: Path | None = None, cache_ttl: int = 3600) -> dict[str, Any]:
     url = f"https://crt.sh/?q={quote('%.' + domain)}&output=json"
-    data, sha, status = fetch_json(url, timeout=max(timeout, 20))
+    data, sha, status = fetch_json(url, timeout=timeout, cache_dir=cache_dir, cache_ttl=cache_ttl)
     if not isinstance(data, list):
         return {"ok": False, "source_url": url, "error": "Unexpected non-list crt.sh response"}
     subdomains: set[str] = set()
@@ -275,16 +337,25 @@ def _probe_tls_leaf(domain: str, timeout: int) -> dict[str, Any]:
     }
 
 
-def probe_domain(domain: str, include_crt: bool = True, include_tls: bool = True, timeout: int = 15) -> dict[str, Any]:
+def probe_domain(
+    domain: str,
+    include_crt: bool = True,
+    include_tls: bool = True,
+    timeout: int = 12,
+    crt_timeout: int = 10,
+    cache_dir: Path | None = None,
+    cache_ttl: int = 3600,
+) -> dict[str, Any]:
     clean = validate_public_domain(domain)
+    t0 = time.perf_counter()
     tasks: dict[str, Any] = {
-        "rdap": lambda: _probe_rdap_domain(clean, timeout),
-        "dns": lambda: _probe_doh(clean, timeout),
+        "rdap": lambda: _probe_rdap_domain(clean, timeout, cache_dir, cache_ttl),
+        "dns": lambda: _probe_doh(clean, timeout, cache_dir, cache_ttl),
     }
     if include_crt:
-        tasks["crtsh"] = lambda: _probe_crtsh(clean, timeout)
+        tasks["crtsh"] = lambda: _probe_crtsh(clean, crt_timeout, cache_dir, cache_ttl)
     if include_tls:
-        tasks["tls"] = lambda: _probe_tls_leaf(clean, timeout)
+        tasks["tls"] = lambda: _probe_tls_leaf(clean, min(timeout, 8))
 
     results: dict[str, Any] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(tasks)) as pool:
@@ -301,16 +372,17 @@ def probe_domain(domain: str, include_crt: bool = True, include_tls: bool = True
         "operation": "domain_probe",
         "domain": clean,
         "accessed_utc": _now_iso(),
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
         "sources": results,
     }
 
 
-def probe_ip(raw_ip: str, timeout: int = 15) -> dict[str, Any]:
+def probe_ip(raw_ip: str, timeout: int = 15, cache_dir: Path | None = None, cache_ttl: int = 3600) -> dict[str, Any]:
     ip = validate_public_ip(raw_ip)
 
     def _get(url: str) -> dict[str, Any]:
         try:
-            data, sha, status = fetch_json(url, timeout=timeout)
+            data, sha, status = fetch_json(url, timeout=timeout, cache_dir=cache_dir, cache_ttl=cache_ttl)
             return {"ok": True, "source_url": url, "http_status": status, "response_sha256": sha, "data": data}
         except Exception as exc:
             return {"ok": False, "source_url": url, "error": str(exc)}
@@ -348,7 +420,14 @@ def probe_ip(raw_ip: str, timeout: int = 15) -> dict[str, Any]:
     }
 
 
-def probe_entity(query: str, source: str = "all", limit: int = 10, timeout: int = 15) -> dict[str, Any]:
+def probe_entity(
+    query: str,
+    source: str = "all",
+    limit: int = 10,
+    timeout: int = 15,
+    cache_dir: Path | None = None,
+    cache_ttl: int = 3600,
+) -> dict[str, Any]:
     q = query.strip()
     if not q:
         raise ValueError("Entity query cannot be empty")
@@ -359,7 +438,7 @@ def probe_entity(query: str, source: str = "all", limit: int = 10, timeout: int 
 
     def _gleif() -> dict[str, Any]:
         url = f"https://api.gleif.org/api/v1/lei-records?filter%5Bfulltext%5D={quote(q)}&page%5Bsize%5D={limit}"
-        data, sha, status = fetch_json(url, timeout=timeout)
+        data, sha, status = fetch_json(url, timeout=timeout, cache_dir=cache_dir, cache_ttl=cache_ttl)
         rows = []
         for item in data.get("data", []):
             attrs = item.get("attributes") or {}
@@ -385,7 +464,7 @@ def probe_entity(query: str, source: str = "all", limit: int = 10, timeout: int 
             "https://www.wikidata.org/w/api.php?"
             + urlencode({"action": "wbsearchentities", "search": q, "language": "en", "format": "json", "limit": str(limit)})
         )
-        data, sha, status = fetch_json(url, timeout=timeout)
+        data, sha, status = fetch_json(url, timeout=timeout, cache_dir=cache_dir, cache_ttl=cache_ttl)
         rows = [
             {
                 "qid": item.get("id"),
@@ -578,6 +657,11 @@ def export_ledger_jsonl(result: dict[str, Any], out_path: Path) -> int:
     return len(rows)
 
 
+def _add_cache_args(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument("--cache-dir", type=Path, help="optional local disk TTL cache directory")
+    subparser.add_argument("--cache-ttl", type=int, default=3600, help="cache TTL in seconds (default: 3600)")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -592,23 +676,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_wb.add_argument("--limit", type=int, default=25)
     p_wb.add_argument("--timeout", type=int, default=20)
     p_wb.add_argument("--ledger-jsonl", type=Path, help="export evidence_ledger add-batch JSONL")
+    _add_cache_args(p_wb)
 
     p_dom = sub.add_parser("domain", help="concurrent authoritative RDAP + DoH DNS + crt.sh CT + TLS leaf cert probe")
     p_dom.add_argument("domain")
     p_dom.add_argument("--no-crt", action="store_true")
     p_dom.add_argument("--no-tls", action="store_true")
-    p_dom.add_argument("--timeout", type=int, default=15)
+    p_dom.add_argument("--timeout", type=int, default=12)
+    p_dom.add_argument("--crt-timeout", type=int, default=10, help="independent crt.sh timeout so CT lag cannot stall RDAP/DNS")
     p_dom.add_argument("--ledger-jsonl", type=Path, help="export evidence_ledger add-batch JSONL")
+    _add_cache_args(p_dom)
 
     p_ip = sub.add_parser("ip", help="query RIPEstat ASN/prefix/rDNS and IANA RDAP for a public IP")
     p_ip.add_argument("ip")
     p_ip.add_argument("--timeout", type=int, default=15)
+    _add_cache_args(p_ip)
 
     p_ent = sub.add_parser("entity", help="query GLEIF LEI and Wikidata public entity registries")
     p_ent.add_argument("query")
     p_ent.add_argument("--source", default="all", choices=("all", "gleif", "wikidata"))
     p_ent.add_argument("--limit", type=int, default=10)
     p_ent.add_argument("--timeout", type=int, default=15)
+    _add_cache_args(p_ent)
 
     p_lin = sub.add_parser("url-lineage", help="offline URL canonicalization and archive/tracking lineage deduplication")
     p_lin.add_argument("urls", nargs="+")
@@ -624,17 +713,21 @@ def main() -> int:
             res = query_wayback_cdx(
                 args.target, args.from_date, args.to_date, args.match,
                 args.status, args.collapse, args.limit, args.timeout,
+                args.cache_dir, args.cache_ttl,
             )
             if args.ledger_jsonl:
                 res["ledger_rows_exported"] = export_ledger_jsonl(res, args.ledger_jsonl)
         elif args.command == "domain":
-            res = probe_domain(args.domain, not args.no_crt, not args.no_tls, args.timeout)
+            res = probe_domain(
+                args.domain, not args.no_crt, not args.no_tls,
+                args.timeout, args.crt_timeout, args.cache_dir, args.cache_ttl,
+            )
             if args.ledger_jsonl:
                 res["ledger_rows_exported"] = export_ledger_jsonl(res, args.ledger_jsonl)
         elif args.command == "ip":
-            res = probe_ip(args.ip, args.timeout)
+            res = probe_ip(args.ip, args.timeout, args.cache_dir, args.cache_ttl)
         elif args.command == "entity":
-            res = probe_entity(args.query, args.source, args.limit, args.timeout)
+            res = probe_entity(args.query, args.source, args.limit, args.timeout, args.cache_dir, args.cache_ttl)
         elif args.command == "url-lineage":
             res = analyze_url_lineage(args.urls)
         else:

@@ -7,7 +7,7 @@
 **A parasitic investigation skill for AI agents.**<br>
 Adaptive research · verified sources · traceable evidence
 
-![Release](https://img.shields.io/badge/release-v2.0.0-A23B46?style=flat-square&labelColor=2B2F33)
+![Release](https://img.shields.io/badge/release-v2.1.0-A23B46?style=flat-square&labelColor=2B2F33)
 ![Discipline](https://img.shields.io/badge/discipline-OSINT-2F6F7E?style=flat-square&labelColor=2B2F33)
 ![Handling](https://img.shields.io/badge/handling-public_sources_only-A4772B?style=flat-square&labelColor=2B2F33)
 ![Runtime](https://img.shields.io/badge/runtime-agent_native-5D7048?style=flat-square&labelColor=2B2F33)
@@ -45,6 +45,6 @@ In OSINT challenge runs, the host model using The Hunter and its available tools
 
 ## Project details
 
-Release: `v2.0.0` · [Changelog](CHANGELOG.md)
+Release: `v2.1.0` · [Changelog](CHANGELOG.md)
 
 The tool catalog is adapted from [Awesome OSINT](https://github.com/jivoi/awesome-osint). The attribution file records the source snapshot date and SHA-256 digest. [Attribution](ATTRIBUTION.md) · [CC BY-SA 4.0 license](LICENSE.txt)

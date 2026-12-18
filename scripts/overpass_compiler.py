@@ -13,11 +13,15 @@ Defaults to compile-only (--dry-run) unless --execute is explicitly passed.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import math
+import os
 import re
 import sys
+import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -229,26 +233,99 @@ def compile_reverse_context(lat: float, lon: float, radius: int = 120, timeout: 
     )
 
 
-def execute_overpass(ql: str, endpoint: str | None = None, timeout: int = 30) -> tuple[dict[str, Any], str, str]:
+def _post_overpass(url: str, payload: bytes, timeout: int) -> tuple[dict[str, Any], str, str]:
+    req = Request(
+        url,
+        data=payload,
+        headers={
+            "User-Agent": "RZK-The-Hunter/2.1 (OSINT research; public Overpass client)",
+            "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+        },
+    )
+    with urlopen(req, timeout=timeout + 5) as resp:
+        raw = resp.read(10 * 1024 * 1024)
+    return json.loads(raw.decode("utf-8")), url, hashlib.sha256(raw).hexdigest()
+
+
+def execute_overpass(
+    ql: str,
+    endpoint: str | None = None,
+    timeout: int = 30,
+    hedge_delay: float = 2.5,
+    cache_dir: Path | None = None,
+    cache_ttl: int = 3600,
+) -> tuple[dict[str, Any], str, str]:
+    """Execute Overpass QL with optional TTL disk cache and hedged mirror racing."""
+    q_key = hashlib.sha256(ql.encode("utf-8")).hexdigest()[:24]
+    if cache_dir is not None and cache_ttl > 0:
+        cfile = cache_dir / f"overpass_{q_key}.json"
+        try:
+            if time.time() - cfile.stat().st_mtime <= cache_ttl:
+                cached = json.loads(cfile.read_text(encoding="utf-8"))
+                return cached["data"], f"{cached['endpoint']} (cached)", cached["sha256"]
+        except (OSError, KeyError, ValueError):
+            pass
+
     urls = [endpoint] if endpoint else list(FALLBACK_ENDPOINTS)
     payload = urlencode({"data": ql}).encode("utf-8")
-    last_err = None
-    for url in urls:
-        req = Request(
-            url,
-            data=payload,
-            headers={
-                "User-Agent": "RZK-The-Hunter/2.0 (OSINT research; public Overpass client)",
-                "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
-            },
-        )
+
+    def _save_cache(data: dict[str, Any], used_url: str, sha: str) -> None:
+        if cache_dir is None:
+            return
         try:
-            with urlopen(req, timeout=timeout + 5) as resp:
-                raw = resp.read(10 * 1024 * 1024)
-            return json.loads(raw.decode("utf-8")), url, hashlib.sha256(raw).hexdigest()
-        except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as exc:
-            last_err = f"{url}: {exc}"
-    raise RuntimeError(f"Overpass query failed across endpoints: {last_err}")
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            cfile = cache_dir / f"overpass_{q_key}.json"
+            fd, tmp_name = tempfile.mkstemp(prefix=".overpass-cache-", dir=cache_dir)
+            os.close(fd)
+            tmp_path = Path(tmp_name)
+            try:
+                tmp_path.write_text(
+                    json.dumps({"endpoint": used_url, "sha256": sha, "data": data}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                os.replace(tmp_path, cfile)
+            finally:
+                tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    if len(urls) == 1:
+        try:
+            data, used_url, sha = _post_overpass(urls[0], payload, timeout)
+            _save_cache(data, used_url, sha)
+            return data, used_url, sha
+        except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+            raise RuntimeError(f"Overpass query failed on {urls[0]}: {exc}") from exc
+
+    # Hedged racing: launch primary immediately; if still pending after hedge_delay, race mirror concurrently.
+    errors: list[str] = []
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(urls))
+    try:
+        active: dict[concurrent.futures.Future, str] = {
+            pool.submit(_post_overpass, urls[0], payload, timeout): urls[0]
+        }
+        next_idx = 1
+        while active:
+            wait_sec = hedge_delay if next_idx < len(urls) else None
+            done, _ = concurrent.futures.wait(
+                list(active.keys()), timeout=wait_sec, return_when=concurrent.futures.FIRST_COMPLETED
+            )
+            for fut in done:
+                used = active.pop(fut)
+                try:
+                    data, used_url, sha = fut.result()
+                    _save_cache(data, used_url, sha)
+                    return data, used_url, sha
+                except Exception as exc:
+                    errors.append(f"{used}: {exc}")
+            if next_idx < len(urls):
+                mirror = urls[next_idx]
+                next_idx += 1
+                active[pool.submit(_post_overpass, mirror, payload, timeout)] = mirror
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    raise RuntimeError(f"Overpass query failed across endpoints: {'; '.join(errors)}")
 
 
 def summarize_elements(data: dict[str, Any], ref_point: tuple[float, float] | None = None) -> list[dict[str, Any]]:
@@ -356,6 +433,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_q.add_argument("--limit", type=int, default=100)
     p_q.add_argument("--execute", action="store_true", help="send compiled query to public Overpass API")
     p_q.add_argument("--endpoint", help="custom Overpass interpreter URL")
+    p_q.add_argument("--hedge-delay", type=float, default=2.5, help="seconds before racing fallback Overpass mirror")
+    p_q.add_argument("--cache-dir", type=Path, help="optional disk TTL cache directory")
+    p_q.add_argument("--cache-ttl", type=int, default=3600)
     p_q.add_argument("--save-raw", type=Path, help="save raw Overpass JSON response for provenance")
 
     p_ctx = sub.add_parser("reverse-context", help="query roads/POIs around a point and classify relative to camera heading")
@@ -364,6 +444,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_ctx.add_argument("--camera-heading", type=float, help="camera look azimuth in degrees clockwise from N")
     p_ctx.add_argument("--execute", action="store_true")
     p_ctx.add_argument("--endpoint")
+    p_ctx.add_argument("--hedge-delay", type=float, default=2.5)
+    p_ctx.add_argument("--cache-dir", type=Path)
+    p_ctx.add_argument("--cache-ttl", type=int, default=3600)
 
     return parser
 
@@ -381,7 +464,10 @@ def main() -> int:
                 args.around, args.timeout, args.limit,
             )
             if args.execute:
-                raw_data, used_url, resp_sha = execute_overpass(compiled["overpass_ql"], args.endpoint, args.timeout)
+                raw_data, used_url, resp_sha = execute_overpass(
+                    compiled["overpass_ql"], args.endpoint, args.timeout,
+                    args.hedge_delay, args.cache_dir, args.cache_ttl,
+                )
                 ref_pt = None
                 if compiled["scope"]["type"] == "around":
                     ref_pt = (compiled["scope"]["lat"], compiled["scope"]["lon"])
@@ -413,7 +499,10 @@ def main() -> int:
                 "executed": False,
             }
             if args.execute:
-                raw_data, used_url, resp_sha = execute_overpass(ql, args.endpoint)
+                raw_data, used_url, resp_sha = execute_overpass(
+                    ql, args.endpoint, hedge_delay=args.hedge_delay,
+                    cache_dir=args.cache_dir, cache_ttl=args.cache_ttl,
+                )
                 items = summarize_elements(raw_data, (lat, lon))
                 sectors = classify_camera_sectors(items, args.camera_heading)
                 out.update({

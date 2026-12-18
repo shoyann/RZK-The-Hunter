@@ -7,8 +7,8 @@ import re
 import sys
 from pathlib import Path
 
-from cataloglib import (add_json_arguments, build_idf, load_catalog, positive_int, project_tool,
-                        score_tool, validate_json_arguments)
+from cataloglib import (CatalogIndex, add_json_arguments, load_catalog, positive_int, project_tool,
+                        validate_json_arguments)
 
 # Each stage is: title, search query, allowed categories, preferred catalog names.
 # Preferred names are anchors, not endorsements. They still require current verification.
@@ -144,18 +144,23 @@ def main() -> int:
                   'Use --stage for another evidence need, or --all-stages for the full bundle.')
         print(notice, file=sys.stderr if args.json else sys.stdout)
     catalog = load_catalog(args.catalog)
-    idf = build_idf(catalog['tools'])
+    tools = catalog['tools']
+    index = CatalogIndex(tools)
     output = []
     used_domains = set()
     for stage, query, categories, preferred in stages:
         preferred_rank = {name.casefold(): len(preferred) - idx for idx, name in enumerate(preferred)}
+        cat_set = set(categories)
+        allowed = {
+            idx for idx, tool in enumerate(tools)
+            if RISK_ORDER[tool['risk_tier']] <= RISK_ORDER[args.max_risk]
+            and tool['category'] in cat_set
+        }
+        score_map = {idx: sc for sc, idx in index.query_scores(query, allowed=allowed)}
         candidates = []
-        for tool in catalog['tools']:
-            if RISK_ORDER[tool['risk_tier']] > RISK_ORDER[args.max_risk]:
-                continue
-            if tool['category'] not in categories:
-                continue
-            score = score_tool(tool, query, idf=idf)
+        for idx in allowed:
+            tool = tools[idx]
+            score = score_map.get(idx, 0.0)
             bonus = 100 * preferred_rank.get(tool['name'].casefold(), 0)
             if score > 0 or bonus:
                 candidates.append((score + bonus, tool))

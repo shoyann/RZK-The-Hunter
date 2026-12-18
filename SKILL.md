@@ -3,7 +3,7 @@ name: awesome-osint-operator
 description: Conduct scoped public-source investigations, provenance checks, and evidence-based OSINT research. Use for explicit investigations or disputed claims needing source verification; not routine coding, writing, or ordinary factual questions unless the user asks to use The Hunter.
 license: CC-BY-SA-4.0
 metadata:
-  version: 2.0.0
+  version: 2.1.0
 ---
 
 # The Hunter
@@ -65,11 +65,12 @@ Workflow stages are options for the current question, not a completion checklist
 At a consequential branch or stall, consult
 [adaptive strategy](references/adaptive-investigation-strategy.md) and, when
 ordinary search misses primary records or regional ecosystems,
-[pivot and habitat atlas](references/pivot-habitat-atlas.md). For local media
-forensics, active visual crops/rectification/carrier decoding, solar/camera
-geometry math, OSM Overpass spatial queries, primary-source probes, URL lineage
-deduplication or hard-veto candidate adjudication, read
-[forensic solvers](references/forensic-solvers.md). Use
+[pivot and habitat atlas](references/pivot-habitat-atlas.md). For local media or domain investigations, start with one concurrent call to
+`scripts/fast_triage.py` (`media` or `domain`) instead of chaining separate
+setup turns; read [forensic solvers](references/forensic-solvers.md) for active
+visual crops/rectification/carrier decoding, solar/camera geometry math, OSM
+Overpass spatial queries, primary-source probes, URL lineage deduplication or
+hard-veto candidate adjudication. Use
 [confidence guidance](references/evidence-confidence.md) when labels are unclear.
 Do not reread unchanged references or load the entire catalog/source snapshot.
 

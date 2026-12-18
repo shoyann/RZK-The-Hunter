@@ -30,6 +30,7 @@ references/visual-evidence-board.md
 scripts/evidence_board.py
 scripts/cataloglib.py
 scripts/evidence_ledger.py
+scripts/fast_triage.py
 scripts/geo_solver.py
 scripts/media_forensics.py
 scripts/osint_probe.py

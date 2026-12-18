@@ -75,6 +75,23 @@ class OsintProbeTests(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("Added 1 findings.", run.stdout)
 
+    def test_disk_ttl_cache_eliminates_repeat_network_calls(self):
+        payload = json.dumps({"ok": True, "val": 42}).encode("utf-8")
+
+        class FakeResp:
+            status = 200
+            def read(self, _n): return payload
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            with patch.object(osint_probe, "urlopen", return_value=FakeResp()) as mock_open:
+                d1, sha1, st1 = osint_probe.fetch_json("https://example.org/api", cache_dir=cache_dir, cache_ttl=3600)
+                d2, sha2, st2 = osint_probe.fetch_json("https://example.org/api", cache_dir=cache_dir, cache_ttl=3600)
+            self.assertEqual(mock_open.call_count, 1)
+            self.assertEqual((d1, sha1, st1), (d2, sha2, st2))
+
 
 class HardVetoAdjudicationTests(unittest.TestCase):
     def _write_matrix(self, tmp: Path, rows: list[list[str]]) -> Path:
@@ -164,6 +181,20 @@ class CatalogBm25WordBoundaryTests(unittest.TestCase):
                 )
                 top_cats = {t["category"] for s, t in ranked[:10] if s > 0}
                 self.assertTrue(expected_cats & top_cats, f"Query {q!r} top cats were {top_cats}")
+
+    def test_catalog_index_matches_score_tool_exactly(self):
+        catalog = cataloglib.load_catalog(ROOT / "references" / "catalog.json")
+        tools = catalog["tools"]
+        index = cataloglib.CatalogIndex(tools)
+        for query in ("domain certificate history", "ip", "卫星 航拍 街景", "overpass"):
+            with self.subTest(query=query):
+                idx_scores = {i: round(s, 6) for s, i in index.query_scores(query)}
+                ref_scores = {
+                    i: round(s, 6)
+                    for i, t in enumerate(tools)
+                    if (s := cataloglib.score_tool(t, query, idf=index.idf)) > 0
+                }
+                self.assertEqual(idx_scores, ref_scores)
 
 
 if __name__ == "__main__":

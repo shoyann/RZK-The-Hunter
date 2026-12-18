@@ -1,8 +1,11 @@
 import json
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -167,6 +170,47 @@ class OverpassCompilerTests(unittest.TestCase):
         self.assertEqual(behind_names, ["South Lane"])
         self.assertEqual(right_names, ["East Road"])
         self.assertEqual(ahead_names, ["North Promenade"])
+
+    def test_overpass_hedged_racing_and_disk_cache(self):
+        calls: list[str] = []
+
+        def fake_post(url: str, payload: bytes, timeout: int):
+            calls.append(url)
+            if "overpass-api.de" in url:
+                time.sleep(0.35)
+                return {"elements": [{"type": "node", "id": 1, "lat": 1.0, "lon": 1.0}]}, url, "slowsha"
+            return {"elements": [{"type": "node", "id": 2, "lat": 2.0, "lon": 2.0}]}, url, "fastsha"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            ql = "[out:json];node(1);out;"
+            with patch.object(overpass_compiler, "_post_overpass", side_effect=fake_post):
+                data1, url1, sha1 = overpass_compiler.execute_overpass(
+                    ql, hedge_delay=0.05, cache_dir=cache_dir, cache_ttl=3600
+                )
+            self.assertEqual(sha1, "fastsha")
+            self.assertIn("kumi", url1)
+            self.assertEqual(data1["elements"][0]["id"], 2)
+
+            # Second call must hit disk cache with zero network requests
+            with patch.object(overpass_compiler, "_post_overpass", side_effect=AssertionError("should not hit network")):
+                data2, url2, sha2 = overpass_compiler.execute_overpass(
+                    ql, hedge_delay=0.05, cache_dir=cache_dir, cache_ttl=3600
+                )
+            self.assertEqual(sha2, "fastsha")
+            self.assertIn("(cached)", url2)
+            self.assertEqual(data2["elements"][0]["id"], 2)
+
+    def test_full_year_shadow_time_zero_skip_finds_exact_day(self):
+        truth = geo_solver.solar_position(52.2297, 21.0122, geo_solver.parse_utc("2024-07-17T08:40:00Z"))
+        res = geo_solver.solve_shadow_time(
+            52.2297, 21.0122, "2024-01-01", "2024-12-31",
+            shadow_az=truth["shadow_azimuth_deg"], az_tol=1.5,
+            height_to_shadow=truth["object_height_per_unit_shadow"], elev_tol=0.8,
+            step_minutes=2,
+        )
+        matched_dates = {w["date"] for w in res["windows"]}
+        self.assertIn("2024-07-17", matched_dates)
 
 
 if __name__ == "__main__":

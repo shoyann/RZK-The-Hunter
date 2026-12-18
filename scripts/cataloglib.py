@@ -225,14 +225,22 @@ def parse_readme(text: str, generated_at: str, source_url: str, repository: str,
 def load_catalog(path: str | Path) -> dict:
     return json.loads(Path(path).read_text(encoding='utf-8'))
 
+FIELD_WEIGHTS = {'name': 8.0, 'category': 6.0, 'description': 3.0, 'tags': 4.0, 'domain': 2.0}
+_NON_WORD_RE = re.compile(r'[^a-z0-9\u4e00-\u9fff]+')
+
+
 def normalize(text: str) -> str:
+    if text.isascii():
+        return _NON_WORD_RE.sub(' ', text.casefold()).strip()
     text = unicodedata.normalize('NFKD', text.casefold())
     text = ''.join(ch for ch in text if not unicodedata.combining(ch))
-    return re.sub(r'[^a-z0-9\u4e00-\u9fff]+', ' ', text).strip()
+    return _NON_WORD_RE.sub(' ', text).strip()
+
 
 def expand_query(query: str) -> str:
     extra = [v for k, v in CHINESE_EXPANSIONS.items() if k in query]
     return query + (' ' + ' '.join(extra) if extra else '')
+
 
 def _tool_fields(tool: dict) -> dict[str, str]:
     return {
@@ -259,11 +267,11 @@ def build_idf(tools: list[dict]) -> dict[str, float]:
     return {tok: math.log(1.0 + (n - count + 0.5) / (count + 0.5)) for tok, count in df.items()}
 
 
-def _token_field_match(token: str, field_text: str, field_tokens: list[str]) -> float:
+def _token_field_match(token: str, field_tokens: list[str], field_token_set: set[str] | None = None) -> float:
     """Word-boundary aware token match; prevents short tokens like 'ip' matching 'wikipedia'."""
     if not field_tokens:
         return 0.0
-    if token in field_tokens:
+    if (token in field_token_set) if field_token_set is not None else (token in field_tokens):
         return 1.0
     # Allow stem/prefix matches for meaningful longer tokens (>=4 chars), never mid-word substrings.
     if len(token) >= 4:
@@ -273,6 +281,98 @@ def _token_field_match(token: str, field_text: str, field_tokens: list[str]) -> 
     return 0.0
 
 
+def _score_prepared(
+    fields: dict[str, str],
+    tokenized: dict[str, list[str]],
+    token_sets: dict[str, set[str]],
+    risk_tier: str | None,
+    tokens: list[str],
+    phrase_re: re.Pattern | None,
+    idf: dict[str, float] | None,
+    default_idf: float,
+) -> float:
+    score = 0.0
+    for token in tokens:
+        rarity = idf.get(token, default_idf) if idf is not None else 1.0
+        for field, text in fields.items():
+            match_strength = _token_field_match(token, tokenized[field], token_sets[field])
+            if match_strength > 0.0:
+                score += FIELD_WEIGHTS[field] * match_strength * rarity
+                if text.startswith(token):
+                    score += 0.5 * rarity
+    if phrase_re is not None:
+        if phrase_re.search(fields['name']):
+            score += 12.0
+        if phrase_re.search(fields['description']):
+            score += 5.0
+    # Risk preference ranks relevant matches; it must not create a match.
+    if score > 0 and risk_tier == 'low':
+        score += 0.4
+    return score
+
+
+class CatalogIndex:
+    """Single-pass normalized inverted index + BM25 IDF for sub-15ms catalog queries."""
+
+    def __init__(self, tools: list[dict]):
+        self.tools = tools
+        n = len(tools)
+        self._fields: list[dict[str, str]] = []
+        self._tokenized: list[dict[str, list[str]]] = []
+        self._token_sets: list[dict[str, set[str]]] = []
+        self._postings: dict[str, list[int]] = {}
+        self._prefix4: dict[str, set[int]] = {}
+        df: Counter[str] = Counter()
+
+        for idx, tool in enumerate(tools):
+            fields = _tool_fields(tool)
+            tokenized = {k: v.split() for k, v in fields.items()}
+            token_sets = {k: set(v) for k, v in tokenized.items()}
+            self._fields.append(fields)
+            self._tokenized.append(tokenized)
+            self._token_sets.append(token_sets)
+            doc_tokens: set[str] = set()
+            for tset in token_sets.values():
+                for tok in tset:
+                    if len(tok) > 1:
+                        doc_tokens.add(tok)
+            for tok in doc_tokens:
+                df[tok] += 1
+                self._postings.setdefault(tok, []).append(idx)
+                if len(tok) >= 4:
+                    self._prefix4.setdefault(tok[:4], set()).add(idx)
+
+        self.idf = {tok: math.log(1.0 + (n - count + 0.5) / (count + 0.5)) for tok, count in df.items()}
+        self._default_idf = max(self.idf.values()) if self.idf else 1.0
+
+    def query_scores(self, query: str, allowed: set[int] | None = None) -> list[tuple[float, int]]:
+        q = normalize(expand_query(query))
+        tokens = list(dict.fromkeys(t for t in q.split() if len(t) > 1))
+        if not tokens:
+            return []
+        cand_ids: set[int] = set()
+        for tok in tokens:
+            if tok in self._postings:
+                cand_ids.update(self._postings[tok])
+            if len(tok) >= 4 and tok[:4] in self._prefix4:
+                cand_ids.update(self._prefix4[tok[:4]])
+        if allowed is not None:
+            cand_ids &= allowed
+        if not cand_ids:
+            return []
+        phrase = normalize(query)
+        phrase_re = re.compile(rf'(?<!\w){re.escape(phrase)}(?!\w)') if phrase else None
+        out = []
+        for idx in cand_ids:
+            score = _score_prepared(
+                self._fields[idx], self._tokenized[idx], self._token_sets[idx],
+                self.tools[idx].get('risk_tier'), tokens, phrase_re, self.idf, self._default_idf,
+            )
+            if score > 0:
+                out.append((score, idx))
+        return out
+
+
 def score_tool(tool: dict, query: str, idf: dict[str, float] | None = None) -> float:
     q = normalize(expand_query(query))
     tokens = list(dict.fromkeys(t for t in q.split() if len(t) > 1))
@@ -280,26 +380,10 @@ def score_tool(tool: dict, query: str, idf: dict[str, float] | None = None) -> f
         return 0.0
     fields = _tool_fields(tool)
     tokenized = {k: v.split() for k, v in fields.items()}
-    weights = {'name': 8.0, 'category': 6.0, 'description': 3.0, 'tags': 4.0, 'domain': 2.0}
-    default_idf = (max(idf.values()) if idf else 1.0)
-    score = 0.0
-    for token in tokens:
-        rarity = idf.get(token, default_idf) if idf is not None else 1.0
-        for field, text in fields.items():
-            match_strength = _token_field_match(token, text, tokenized[field])
-            if match_strength > 0.0:
-                score += weights[field] * match_strength * rarity
-                if text.startswith(token):
-                    score += 0.5 * rarity
+    token_sets = {k: set(v) for k, v in tokenized.items()}
     phrase = normalize(query)
-    if phrase:
-        # Word-bounded exact phrase match
-        phrase_re = re.compile(rf'(?<!\w){re.escape(phrase)}(?!\w)')
-        if phrase_re.search(fields['name']):
-            score += 12.0
-        if phrase_re.search(fields['description']):
-            score += 5.0
-    # Risk preference ranks relevant matches; it must not create a match.
-    if score > 0 and tool.get('risk_tier') == 'low':
-        score += 0.4
-    return score
+    phrase_re = re.compile(rf'(?<!\w){re.escape(phrase)}(?!\w)') if phrase else None
+    default_idf = max(idf.values()) if idf else 1.0
+    return _score_prepared(
+        fields, tokenized, token_sets, tool.get('risk_tier'), tokens, phrase_re, idf, default_idf
+    )

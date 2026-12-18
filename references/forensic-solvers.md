@@ -1,9 +1,28 @@
-# Deterministic Forensic & Spatial Solvers (v2.0)
+# Deterministic Forensic & Spatial Solvers (v2.1)
 
 Use these local helpers to replace visual guesswork, mental map approximation,
 and repetitive shell one-liners with reproducible, SHA-256-tracked evidence.
 Every script is read-only toward source artifacts; all derived images carry JSON
 provenance sidecars. Never use generative upscaling or AI pixel fill as evidence.
+
+## 0. One-Screen Fast Cheatsheet (Read First — Zero Multi-Turn Overhead)
+
+```bash
+# Single-turn media cold start (concurrent forensics + A1..D4 grid + carrier sweep + auto EXIF FOV & solar cross-check)
+python scripts/fast_triage.py media photo.jpg --out-dir case/triage
+
+# Single-turn domain cold start (concurrent RDAP + 8-way DoH + crt.sh + TLS + optional Wayback CDX + TTL cache)
+python scripts/fast_triage.py domain example.org --wayback --cache-dir case/.cache
+
+# Active microscope: 1:1 crop / 4-point perspective rectify / 10-view contact sheet / carrier sweep
+python scripts/visual_ops.py crop photo.jpg --out case/sign.png --cell B2 --upscale 3 --enhance clahe
+python scripts/visual_ops.py rectify photo.jpg --out case/flat.png --quad X1,Y1,X2,Y2,X3,Y3,X4,Y4 --enhance sharpen
+
+# Spatial & chrono math: Overpass topology (hedged racing) + solar/camera geometry + hard-veto adjudication
+python scripts/overpass_compiler.py query --anchor statue --near canal:60 --near tram:120 --area-iso PL --execute --cache-dir case/.cache
+python scripts/geo_solver.py shadow-locate --utc 2024-07-10T09:15:00Z --shadow-az 331.49 --height-to-shadow 1.547
+python scripts/visual_case.py adjudicate case/location-candidates.csv --json
+```
 
 ## 1. Offline Media & Document Forensics (`scripts/media_forensics.py`)
 

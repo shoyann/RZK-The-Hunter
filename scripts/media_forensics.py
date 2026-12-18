@@ -337,22 +337,23 @@ def inspect_jpeg(data: bytes) -> dict[str, Any]:
         elif marker == 0xEB:  # APP11 (JUMBF / C2PA)
             if b"jumb" in payload[:64] or b"c2pa" in payload.lower():
                 info["c2pa_signal"] = True
-        elif marker == 0xDA:  # SOS -> scan until last valid FFD9 (or first if trailing exists)
-            # Walk scan bytes skipping byte-stuffed FF 00 and RST markers.
+        elif marker == 0xDA:  # SOS -> C-level find(0xFF) jump scan until unescaped FFD9
             scan = seg_end
             while scan < n - 1:
-                if data[scan] == 0xFF:
-                    nxt = data[scan + 1]
-                    if nxt == 0x00 or (0xD0 <= nxt <= 0xD7):
-                        scan += 2
-                        continue
-                    if nxt == 0xFF:
-                        scan += 1
-                        continue
-                    if nxt == 0xD9:
-                        eoi_end = scan + 2
-                        break
-                scan += 1
+                ff = data.find(b"\xff", scan)
+                if ff == -1 or ff >= n - 1:
+                    break
+                nxt = data[ff + 1]
+                if nxt == 0x00 or (0xD0 <= nxt <= 0xD7):
+                    scan = ff + 2
+                    continue
+                if nxt == 0xFF:
+                    scan = ff + 1
+                    continue
+                if nxt == 0xD9:
+                    eoi_end = ff + 2
+                    break
+                scan = ff + 2
             break
         pos = seg_end
 
@@ -396,7 +397,7 @@ def extract_high_signal_strings(data: bytes, limit: int = 40) -> dict[str, list[
 
 def compute_dhash(image: Any, hash_size: int = 8) -> str:
     from PIL import Image
-    gray = image.convert("L").resize((hash_size + 1, hash_size), Image.Resampling.LANCZOS)
+    gray = image.convert("L").resize((hash_size + 1, hash_size), Image.Resampling.BILINEAR)
     pixels = list(gray.getdata())
     bits = 0
     for row in range(hash_size):
@@ -408,7 +409,7 @@ def compute_dhash(image: Any, hash_size: int = 8) -> str:
 
 def compute_ahash(image: Any, hash_size: int = 8) -> str:
     from PIL import Image
-    gray = image.convert("L").resize((hash_size, hash_size), Image.Resampling.LANCZOS)
+    gray = image.convert("L").resize((hash_size, hash_size), Image.Resampling.BILINEAR)
     pixels = list(gray.getdata())
     avg = sum(pixels) / len(pixels)
     bits = 0
@@ -650,7 +651,7 @@ def compare_images(path1: Path, path2: Path) -> dict[str, Any]:
 
 def run_ela(path: Path, out: Path, quality: int = 90, scale: int = 15, grid: int = 4, force: bool = False) -> dict[str, Any]:
     try:
-        from PIL import Image, ImageChops, ImageEnhance, ImageOps
+        from PIL import Image, ImageChops, ImageEnhance, ImageOps, ImageStat
     except ImportError as exc:
         raise ValueError("Pillow is required for ELA (install Pillow>=10.4)") from exc
 
@@ -685,7 +686,7 @@ def run_ela(path: Path, out: Path, quality: int = 90, scale: int = 15, grid: int
     max_diff = max(hi for _, hi in extrema)
     amplified = ImageEnhance.Brightness(diff).enhance(float(scale))
 
-    # Block-level residual statistics on grid x grid
+    # C-level block residual statistics via ImageStat (zero per-pixel Python allocations)
     w, h = diff.size
     gray_diff = diff.convert("L")
     cells = []
@@ -694,9 +695,9 @@ def run_ela(path: Path, out: Path, quality: int = 90, scale: int = 15, grid: int
             x0, x1 = int(c * w / grid), int((c + 1) * w / grid)
             y0, y1 = int(r * h / grid), int((r + 1) * h / grid)
             patch = gray_diff.crop((x0, y0, max(x0 + 1, x1), max(y0 + 1, y1)))
-            vals = list(patch.getdata())
-            mean_val = sum(vals) / len(vals) if vals else 0.0
-            max_val = max(vals) if vals else 0
+            stat = ImageStat.Stat(patch)
+            mean_val = stat.mean[0] if stat.mean else 0.0
+            max_val = patch.getextrema()[1]
             label = f"{chr(65 + c)}{r + 1}"
             cells.append({
                 "cell": label,
@@ -711,7 +712,7 @@ def run_ela(path: Path, out: Path, quality: int = 90, scale: int = 15, grid: int
     os.close(fd)
     tmp_path = Path(tmp_name)
     try:
-        amplified.save(tmp_path, format="PNG")
+        amplified.save(tmp_path, format="PNG", compress_level=1)
         out_sha = hashlib.sha256(tmp_path.read_bytes()).hexdigest()
         os.replace(tmp_path, out)
     finally:

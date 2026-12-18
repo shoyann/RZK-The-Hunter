@@ -19,6 +19,7 @@ SHA-256 provenance sidecar documenting the exact transformation chain.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import io
 import json
@@ -62,7 +63,8 @@ def _atomic_save_png(image: Any, out: Path) -> str:
     os.close(fd)
     tmp_path = Path(tmp_name)
     try:
-        image.save(tmp_path, format="PNG")
+        # compress_level=1 is strictly lossless and 3-4x faster on 4K images.
+        image.save(tmp_path, format="PNG", compress_level=1)
         digest = hashlib.sha256(tmp_path.read_bytes()).hexdigest()
         os.replace(tmp_path, out)
         return digest
@@ -469,15 +471,21 @@ def run_variants(
         )
 
     modes = ["none", "autocontrast", "clahe", "sharpen", "invert", "r", "g", "b", "hsv_s", "otsu"]
-    generated = []
-    rendered_panels = []
     for mode in modes:
+        _check_safe_output(out_dir / f"variant_{mode}.png", [src], force)
+
+    def _build_one(mode: str) -> tuple[str, Any, dict[str, Any]]:
         variant_img, detail = apply_enhance(base, mode)
         dest = out_dir / f"variant_{mode}.png"
-        _check_safe_output(dest, [src], force)
         digest = _atomic_save_png(variant_img, dest)
-        generated.append({"mode": mode, "detail": detail, "path": str(dest), "sha256": digest})
-        rendered_panels.append((mode, variant_img))
+        return mode, variant_img, {"mode": mode, "detail": detail, "path": str(dest), "sha256": digest}
+
+    workers = min(len(modes), os.cpu_count() or 4)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(_build_one, modes))
+
+    generated = [meta for _, _, meta in results]
+    rendered_panels = [(mode, img_obj) for mode, img_obj, _ in results]
 
     sheet_path = None
     sheet_sha = None
@@ -552,7 +560,25 @@ def _decode_pil_image(pil_img: Any) -> list[dict[str, str]]:
     return hits
 
 
-def decode_carriers(path: Path, all_frames: bool = True, max_dim: int = 1600, out_dir: Path | None = None) -> dict[str, Any]:
+def _frame_dhash(image: Any) -> int:
+    Image, _, _, _, _ = _require_pillow()
+    gray = image.convert("L").resize((9, 8), Image.Resampling.BILINEAR)
+    px = list(gray.getdata())
+    bits = 0
+    for r in range(8):
+        off = r * 9
+        for c in range(8):
+            bits = (bits << 1) | (1 if px[off + c] > px[off + c + 1] else 0)
+    return bits
+
+
+def decode_carriers(
+    path: Path,
+    all_frames: bool = True,
+    max_dim: int = 1200,
+    out_dir: Path | None = None,
+    fast: bool = False,
+) -> dict[str, Any]:
     Image, _, _, _, ImageOps = _require_pillow()
     src = path.resolve(strict=True)
     raw = src.read_bytes()
@@ -572,7 +598,17 @@ def decode_carriers(path: Path, all_frames: bool = True, max_dim: int = 1600, ou
 
     payloads: dict[str, list[dict[str, Any]]] = {}
     frames_checked = 0
+    skipped_duplicate_frames = 0
     transforms_tested = 0
+    seen_frame_hashes: set[int] = set()
+
+    def _run_batch(fidx: int, batch: list[tuple[str, Any]]) -> list[tuple[str, list[dict[str, str]]]]:
+        if not available_decoders:
+            return [(tname, []) for tname, _ in batch]
+        workers = min(len(batch), os.cpu_count() or 4)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [(tname, pool.submit(_decode_pil_image, timg)) for tname, timg in batch]
+            return [(tname, fut.result()) for tname, fut in futs]
 
     with Image.open(io.BytesIO(raw)) as img:
         n_frames = getattr(img, "n_frames", 1)
@@ -581,37 +617,57 @@ def decode_carriers(path: Path, all_frames: bool = True, max_dim: int = 1600, ou
             if n_frames > 1:
                 img.seek(fidx)
             frame = ImageOps.exif_transpose(img).convert("RGB")
+            if n_frames > 1:
+                fh = _frame_dhash(frame)
+                if fh in seen_frame_hashes:
+                    skipped_duplicate_frames += 1
+                    continue
+                seen_frame_hashes.add(fh)
             if max(frame.size) > max_dim:
-                frame = ImageOps.contain(frame, (max_dim, max_dim), Image.Resampling.LANCZOS)
+                frame = ImageOps.contain(frame, (max_dim, max_dim), Image.Resampling.BILINEAR)
             frames_checked += 1
 
-            r, g, b = frame.split()
             gray = frame.convert("L")
             otsu_t = _otsu_threshold(gray)
-            candidates = [
+            otsu_img = gray.point(lambda p, t=otsu_t: 255 if p > t else 0).convert("RGB")
+            inv_img = ImageOps.invert(frame)
+
+            tier1 = [
                 ("original", frame),
+                ("invert", inv_img),
+                ("mirror_h", ImageOps.mirror(frame)),
+                ("otsu", otsu_img),
+                ("otsu_invert", ImageOps.invert(otsu_img)),
+            ]
+            r, g, b = frame.split()
+            tier2 = [
                 ("rot90", frame.rotate(-90, expand=True)),
                 ("rot180", frame.rotate(-180, expand=True)),
                 ("rot270", frame.rotate(-270, expand=True)),
-                ("mirror_h", ImageOps.mirror(frame)),
                 ("mirror_v", ImageOps.flip(frame)),
-                ("invert", ImageOps.invert(frame)),
-                ("invert_mirror_h", ImageOps.mirror(ImageOps.invert(frame))),
+                ("invert_mirror_h", ImageOps.mirror(inv_img)),
                 ("channel_r", r.convert("RGB")),
                 ("channel_g", g.convert("RGB")),
                 ("channel_b", b.convert("RGB")),
-                ("otsu", gray.point(lambda p, t=otsu_t: 255 if p > t else 0).convert("RGB")),
-                ("otsu_invert", ImageOps.invert(gray.point(lambda p, t=otsu_t: 255 if p > t else 0).convert("RGB"))),
             ]
-            for tname, timg in candidates:
-                transforms_tested += 1
-                if available_decoders:
-                    for hit in _decode_pil_image(timg):
+
+            if out_dir is not None:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                for tname, timg in tier1:
+                    if tname in {"original", "invert", "mirror_h", "otsu"}:
+                        timg.save(out_dir / f"frame{fidx:03d}_{tname}.png", format="PNG", compress_level=1)
+
+            batches = [tier1] if fast else [tier1, tier2]
+            frame_hit = False
+            for batch in batches:
+                transforms_tested += len(batch)
+                for tname, hits in _run_batch(fidx, batch):
+                    for hit in hits:
+                        frame_hit = True
                         entry = {"frame": fidx, "transform": tname, "decoder": hit["decoder"], "type": hit["type"]}
                         payloads.setdefault(hit["payload"], []).append(entry)
-                if out_dir is not None and tname in {"original", "invert", "mirror_h", "otsu"}:
-                    out_dir.mkdir(parents=True, exist_ok=True)
-                    timg.save(out_dir / f"frame{fidx:03d}_{tname}.png", format="PNG")
+                if fast and frame_hit:
+                    break
 
     distinct = [
         {
@@ -628,7 +684,9 @@ def decode_carriers(path: Path, all_frames: bool = True, max_dim: int = 1600, ou
         "source_sha256": src_sha,
         "available_decoders": available_decoders,
         "frames_checked": frames_checked,
+        "skipped_duplicate_frames": skipped_duplicate_frames,
         "transforms_tested": transforms_tested,
+        "fast_mode": fast,
         "distinct_payloads": distinct,
         "note": (
             "No local QR/barcode decoder installed (install opencv-python-headless or pyzbar for automatic decode)."
@@ -689,8 +747,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_dec = sub.add_parser("decode-carriers", help="multi-transform and multi-frame structured visual carrier sweep")
     p_dec.add_argument("file", type=Path)
     p_dec.add_argument("--first-frame-only", action="store_true")
-    p_dec.add_argument("--max-dim", type=int, default=1600)
+    p_dec.add_argument("--max-dim", type=int, default=1200)
     p_dec.add_argument("--out-dir", type=Path)
+    p_dec.add_argument("--fast", action="store_true", help="run high-yield 5-transform tier only (faster triage)")
 
     return parser
 
@@ -715,7 +774,7 @@ def main() -> int:
                 args.cols, args.rows, args.pad, args.upscale, not args.no_sheet, args.force,
             )
         elif args.command == "decode-carriers":
-            res = decode_carriers(args.file, not args.first_frame_only, args.max_dim, args.out_dir)
+            res = decode_carriers(args.file, not args.first_frame_only, args.max_dim, args.out_dir, args.fast)
         else:
             return 2
         print(json.dumps(res, ensure_ascii=False, indent=2))

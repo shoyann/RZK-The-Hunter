@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw, PngImagePlugin
 ROOT = Path(__file__).resolve().parents[1]
 FORENSICS = ROOT / "scripts" / "media_forensics.py"
 VISUAL_OPS = ROOT / "scripts" / "visual_ops.py"
+FAST_TRIAGE = ROOT / "scripts" / "fast_triage.py"
 
 
 class MediaForensicsTests(unittest.TestCase):
@@ -222,6 +223,51 @@ class VisualOpsTests(unittest.TestCase):
         self.assertEqual(data["frames_checked"], 1)
         self.assertGreaterEqual(data["transforms_tested"], 10)
         self.assertTrue((out_dir / "frame000_invert.png").is_file())
+
+        # Fast mode runs only 5-transform tier; duplicate frames in animated GIF are skipped
+        f_a = Image.new("RGB", (64, 64), (20, 20, 20))
+        ImageDraw.Draw(f_a).rectangle([4, 4, 30, 60], fill=(240, 240, 240))
+        f_b = Image.new("RGB", (64, 64), (240, 240, 240))
+        ImageDraw.Draw(f_b).ellipse([16, 16, 56, 56], fill=(10, 10, 10))
+        dup_gif = self.dir / "dup_frames.gif"
+        # Alternate frames so Pillow's GIF writer preserves all 5 frames (2 unique, 3 duplicates)
+        f_a.save(dup_gif, save_all=True, append_images=[f_b, f_a, f_b, f_a], duration=100, loop=0)
+        r_fast = self.run_ops("decode-carriers", str(dup_gif), "--fast")
+        self.assertEqual(r_fast.returncode, 0, r_fast.stderr)
+        fdata = json.loads(r_fast.stdout)
+        self.assertEqual(fdata["frames_checked"], 2)
+        self.assertEqual(fdata["skipped_duplicate_frames"], 3)
+        self.assertEqual(fdata["transforms_tested"], 10)  # 2 unique frames * 5 fast transforms
+
+    def test_fast_triage_media_concurrent_and_auto_exif_fov_solar(self):
+        jpg = self.dir / "geo_tagged.jpg"
+        img = Image.new("RGB", (320, 240), (60, 100, 160))
+        exif = img.getexif()
+        exif[41989] = 28  # FocalLengthIn35mmFilm
+        exif[36867] = "2024:06:21 12:00:00"  # DateTimeOriginal
+        exif[36881] = "+00:00"  # OffsetTimeOriginal
+        gps_ifd = exif.get_ifd(0x8825)
+        gps_ifd[1] = "N"
+        gps_ifd[2] = (51.0, 30.0, 26.0)
+        gps_ifd[3] = "W"
+        gps_ifd[4] = (0.0, 7.0, 40.0)
+        img.save(jpg, format="JPEG", exif=exif.tobytes())
+
+        triage_dir = self.dir / "triage"
+        res = subprocess.run(
+            [sys.executable, str(FAST_TRIAGE), "media", str(jpg), "--out-dir", str(triage_dir)],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["operation"], "fast_triage_media")
+        self.assertTrue(Path(data["grid"]["output_file"]).is_file())
+        self.assertTrue(Path(data["summary_file"]).is_file())
+        self.assertIn("camera_fov", data["derived_intelligence"])
+        self.assertAlmostEqual(data["derived_intelligence"]["camera_fov"]["horizontal_fov_deg"], 65.47, delta=0.2)
+        solar = data["derived_intelligence"]["expected_solar_at_exif_gps_utc"]
+        self.assertTrue(solar["daylight"])
+        self.assertAlmostEqual(solar["sun_elevation_apparent_deg"], 61.9, delta=1.5)
 
 
 if __name__ == "__main__":
