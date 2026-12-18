@@ -68,6 +68,7 @@ def triage_media(
     include_grid: bool = True,
     include_carriers: bool = True,
     exhaustive_carriers: bool = False,
+    no_dedup: bool = False,
     include_strings: bool = False,
     force: bool = False,
 ) -> dict[str, Any]:
@@ -93,7 +94,7 @@ def triage_media(
         )
     if is_image and include_carriers:
         tasks["carriers"] = lambda: visual_ops.decode_carriers(
-            src, all_frames=True, fast=not exhaustive_carriers
+            src, all_frames=True, fast=not exhaustive_carriers, dedup=not no_dedup
         )
 
     results: dict[str, Any] = {}
@@ -142,6 +143,10 @@ def triage_media(
             f"Inspect {results['grid']['output_file']} and crop high-signal text/plaques at 1:1 with visual_ops.py crop/rectify."
         )
     carriers = results.get("carriers") or {}
+    if carriers.get("subtle_frame_diffs"):
+        next_actions.append(
+            f"Subtle localized pixel change(s) detected across frames ({carriers['subtle_frame_diffs']}); inspect changed_bbox_px at native resolution."
+        )
     if carriers.get("distinct_payloads"):
         next_actions.append(
             f"Verify all {len(carriers['distinct_payloads'])} distinct decoded carrier payload(s) before finalizing."
@@ -230,6 +235,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_m.add_argument("--no-grid", action="store_true")
     p_m.add_argument("--no-carriers", action="store_true")
     p_m.add_argument("--exhaustive-carriers", action="store_true", help="sweep all 13 transforms per unique frame")
+    p_m.add_argument("--no-dedup", action="store_true", help="disable exact-pixel frame deduplication for deep frame-by-frame forensics")
     p_m.add_argument("--strings", action="store_true")
     p_m.add_argument("--force", action="store_true")
 
@@ -256,7 +262,7 @@ def main() -> int:
             res = triage_media(
                 args.file, args.out_dir, args.cols, args.rows,
                 not args.no_grid, not args.no_carriers,
-                args.exhaustive_carriers, args.strings, args.force,
+                args.exhaustive_carriers, args.no_dedup, args.strings, args.force,
             )
         elif args.command == "domain":
             res = triage_domain(

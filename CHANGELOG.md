@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 2.1.1
+
+- **Lossless Two-Stage Frame Deduplication (`scripts/visual_ops.py`, `scripts/fast_triage.py`)**: Fixed a false-skip hazard in animated/multi-frame carrier decoding where a 9×8 perceptual `dHash` could collide on frames differing only in a small corner or subtle region (e.g. a corner digit, micro-QR, or stego tweak in a 1280×720 frame). Replaced lossy `dHash` skipping with a two-stage lossless check: 9×8 `dHash` now serves strictly as a fast bucket filter (`~0.7ms`), and any collision triggers exact C-level `BLAKE2b` full-pixel verification before skipping.
+- **Automatic Subtle-Diff ROI Pinpointing**: When two frames share the same macro `dHash` but differ in actual pixels, `decode-carriers` never skips the frame, reports the exact `subtle_frame_diffs` bounding box (`changed_bbox_px`), and automatically runs carrier decoding on a native-resolution padded crop of localized changes.
+- **Explicit `--no-dedup` Flag**: Added `--no-dedup` to both `visual_ops.py decode-carriers` and `fast_triage.py media` for analysts who want unconditional per-frame processing in Deep forensics.
+
 ## 2.1.0
 
 - **Single-Turn Concurrent Triage (`scripts/fast_triage.py`)**: Collapsed 3–4 sequential cold-start turns into ONE parallel call for local media (forensics + `A1..D4` grid + carrier sweep + auto-derived EXIF FOV & expected solar shadow cross-check) and domains (RDAP + 8-way DoH + `crt.sh` + TLS + optional Wayback CDX).

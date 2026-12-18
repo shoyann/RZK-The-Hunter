@@ -57,7 +57,7 @@ python scripts/visual_ops.py rectify photo.jpg --out case/sign_flat.png --quad 4
 # 4. Generate all deterministic channel/contrast/Otsu/edge views + single contact sheet
 python scripts/visual_ops.py variants photo.jpg --out-dir case/sign_variants --cell B2 --upscale 2
 
-# 5. Multi-transform & multi-frame QR/barcode sweep (original, rotations, mirrors, invert, RGB channels, Otsu)
+# 5. Multi-transform & multi-frame QR/barcode sweep (two-stage exact lossless dedup + subtle-diff ROI; pass --no-dedup for raw every-frame audit)
 python scripts/visual_ops.py decode-carriers mystery.gif --out-dir case/carrier_views
 ```
 

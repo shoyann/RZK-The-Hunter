@@ -237,7 +237,45 @@ class VisualOpsTests(unittest.TestCase):
         fdata = json.loads(r_fast.stdout)
         self.assertEqual(fdata["frames_checked"], 2)
         self.assertEqual(fdata["skipped_duplicate_frames"], 3)
+        self.assertEqual(fdata["dedup_mode"], "exact_lossless")
         self.assertEqual(fdata["transforms_tested"], 10)  # 2 unique frames * 5 fast transforms
+
+        # --no-dedup disables frame skipping completely for exhaustive deep forensics
+        r_nodedup = self.run_ops("decode-carriers", str(dup_gif), "--fast", "--no-dedup")
+        self.assertEqual(r_nodedup.returncode, 0, r_nodedup.stderr)
+        nd_data = json.loads(r_nodedup.stdout)
+        self.assertEqual(nd_data["frames_checked"], 5)
+        self.assertEqual(nd_data["skipped_duplicate_frames"], 0)
+        self.assertEqual(nd_data["dedup_mode"], "disabled")
+
+    def test_decode_carriers_never_skips_subtle_720p_corner_change_and_pinpoints_bbox(self):
+        # Reproduce exact 1280x720 bottom-right "1" vs "2" experiment where 9x8 dHash collides
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import visual_ops
+
+        f1 = Image.new("RGB", (1280, 720), (30, 40, 50))
+        f2 = f1.copy()
+        ImageDraw.Draw(f1).text((1250, 695), "1", fill=(255, 255, 255))
+        ImageDraw.Draw(f2).text((1250, 695), "2", fill=(255, 255, 255))
+        # Verify 9x8 dHash indeed collides on this subtle localized change
+        self.assertEqual(visual_ops._frame_dhash(f1), visual_ops._frame_dhash(f2))
+
+        gif = self.dir / "corner_1_vs_2.gif"
+        f1.save(gif, save_all=True, append_images=[f2], duration=200, loop=0)
+
+        out_dir = self.dir / "subtle_out"
+        res = self.run_ops("decode-carriers", str(gif), "--fast", "--out-dir", str(out_dir))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["dedup_mode"], "exact_lossless")
+        self.assertEqual(data["frames_checked"], 2)
+        self.assertEqual(data["skipped_duplicate_frames"], 0)
+        self.assertEqual(len(data["subtle_frame_diffs"]), 1)
+        bbox = data["subtle_frame_diffs"][0]["changed_bbox_px"]
+        self.assertGreaterEqual(bbox[0], 1240)
+        self.assertGreaterEqual(bbox[1], 685)
+        # Native-resolution localized diff crop must also be saved when --out-dir is passed
+        self.assertTrue((out_dir / "frame001_subtle_diff_native_crop.png").is_file())
 
     def test_fast_triage_media_concurrent_and_auto_exif_fov_solar(self):
         jpg = self.dir / "geo_tagged.jpg"

@@ -40,7 +40,7 @@ ENHANCE_MODES = (
 
 def _require_pillow():
     try:
-        from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+        from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
         return Image, ImageDraw, ImageFilter, ImageFont, ImageOps
     except ImportError as exc:
         raise ValueError(
@@ -572,14 +572,22 @@ def _frame_dhash(image: Any) -> int:
     return bits
 
 
+def _exact_frame_digest(image: Any) -> tuple[tuple[int, int], bytes]:
+    """Lossless exact-pixel signature (C-level BLAKE2b); detects even a 1-bit corner pixel change."""
+    return image.size, hashlib.blake2b(image.tobytes(), digest_size=16).digest()
+
+
 def decode_carriers(
     path: Path,
     all_frames: bool = True,
     max_dim: int = 1200,
     out_dir: Path | None = None,
     fast: bool = False,
+    dedup: bool = True,
 ) -> dict[str, Any]:
     Image, _, _, _, ImageOps = _require_pillow()
+    from PIL import ImageChops
+
     src = path.resolve(strict=True)
     raw = src.read_bytes()
     src_sha = hashlib.sha256(raw).hexdigest()
@@ -600,7 +608,24 @@ def decode_carriers(
     frames_checked = 0
     skipped_duplicate_frames = 0
     transforms_tested = 0
-    seen_frame_hashes: set[int] = set()
+    subtle_frame_diffs: list[dict[str, Any]] = []
+    # Two-stage lossless dedup buckets: dhash -> list of [frame_idx, exact_digest_or_None, pil_ref_or_None]
+    # Normal distinct frames pay only 0.7ms dHash; exact BLAKE2b runs lazily ONLY on dHash collision.
+    dhash_buckets: dict[int, list[list[Any]]] = {}
+    buffered_pixels = 0
+    max_buffered_pixels = 16_000_000  # ~48 MB cap for held RGB refs
+
+    def _evict_refs_if_needed() -> None:
+        nonlocal buffered_pixels
+        if buffered_pixels <= max_buffered_pixels:
+            return
+        for bucket in dhash_buckets.values():
+            for entry in bucket:
+                if entry[2] is not None:
+                    if entry[1] is None:
+                        entry[1] = _exact_frame_digest(entry[2])
+                    buffered_pixels -= entry[2].width * entry[2].height
+                    entry[2] = None
 
     def _run_batch(fidx: int, batch: list[tuple[str, Any]]) -> list[tuple[str, list[dict[str, str]]]]:
         if not available_decoders:
@@ -616,13 +641,57 @@ def decode_carriers(
         for fidx in frame_indices:
             if n_frames > 1:
                 img.seek(fidx)
-            frame = ImageOps.exif_transpose(img).convert("RGB")
-            if n_frames > 1:
-                fh = _frame_dhash(frame)
-                if fh in seen_frame_hashes:
-                    skipped_duplicate_frames += 1
-                    continue
-                seen_frame_hashes.add(fh)
+            native_frame = ImageOps.exif_transpose(img).convert("RGB")
+            localized_diff_crop = None
+
+            if n_frames > 1 and dedup:
+                fh = _frame_dhash(native_frame)
+                bucket = dhash_buckets.get(fh)
+                if bucket is None:
+                    dhash_buckets[fh] = [[fidx, None, native_frame]]
+                    buffered_pixels += native_frame.width * native_frame.height
+                    _evict_refs_if_needed()
+                else:
+                    # dHash collided -> verify exact lossless pixels before ever skipping a frame!
+                    cur_digest = _exact_frame_digest(native_frame)
+                    is_exact_dup = False
+                    diff_ref_idx = None
+                    diff_bbox = None
+                    for entry in bucket:
+                        if entry[1] is None and entry[2] is not None:
+                            entry[1] = _exact_frame_digest(entry[2])
+                        if entry[1] == cur_digest:
+                            is_exact_dup = True
+                            break
+                        if diff_bbox is None and entry[2] is not None and entry[2].size == native_frame.size:
+                            box = ImageChops.difference(entry[2], native_frame).getbbox()
+                            if box is not None:
+                                diff_ref_idx = entry[0]
+                                diff_bbox = list(box)
+                    if is_exact_dup:
+                        skipped_duplicate_frames += 1
+                        continue
+                    # Subtle local difference caught (same coarse dHash, different actual pixels)!
+                    bucket.append([fidx, cur_digest, native_frame])
+                    buffered_pixels += native_frame.width * native_frame.height
+                    _evict_refs_if_needed()
+                    if diff_bbox is not None:
+                        subtle_frame_diffs.append({
+                            "frame": fidx,
+                            "compared_to_frame": diff_ref_idx,
+                            "changed_bbox_px": diff_bbox,
+                        })
+                        bw = diff_bbox[2] - diff_bbox[0]
+                        bh = diff_bbox[3] - diff_bbox[1]
+                        if bw * bh < 0.25 * native_frame.width * native_frame.height:
+                            pad = max(16, int(max(bw, bh) * 0.25))
+                            x1 = max(0, diff_bbox[0] - pad)
+                            y1 = max(0, diff_bbox[1] - pad)
+                            x2 = min(native_frame.width, diff_bbox[2] + pad)
+                            y2 = min(native_frame.height, diff_bbox[3] + pad)
+                            localized_diff_crop = native_frame.crop((x1, y1, x2, y2))
+
+            frame = native_frame
             if max(frame.size) > max_dim:
                 frame = ImageOps.contain(frame, (max_dim, max_dim), Image.Resampling.BILINEAR)
             frames_checked += 1
@@ -639,6 +708,10 @@ def decode_carriers(
                 ("otsu", otsu_img),
                 ("otsu_invert", ImageOps.invert(otsu_img)),
             ]
+            if localized_diff_crop is not None:
+                tier1.append(("subtle_diff_native_crop", localized_diff_crop))
+                tier1.append(("subtle_diff_native_invert", ImageOps.invert(localized_diff_crop)))
+
             r, g, b = frame.split()
             tier2 = [
                 ("rot90", frame.rotate(-90, expand=True)),
@@ -654,7 +727,7 @@ def decode_carriers(
             if out_dir is not None:
                 out_dir.mkdir(parents=True, exist_ok=True)
                 for tname, timg in tier1:
-                    if tname in {"original", "invert", "mirror_h", "otsu"}:
+                    if tname in {"original", "invert", "mirror_h", "otsu", "subtle_diff_native_crop"}:
                         timg.save(out_dir / f"frame{fidx:03d}_{tname}.png", format="PNG", compress_level=1)
 
             batches = [tier1] if fast else [tier1, tier2]
@@ -685,6 +758,8 @@ def decode_carriers(
         "available_decoders": available_decoders,
         "frames_checked": frames_checked,
         "skipped_duplicate_frames": skipped_duplicate_frames,
+        "dedup_mode": "exact_lossless" if dedup else "disabled",
+        "subtle_frame_diffs": subtle_frame_diffs,
         "transforms_tested": transforms_tested,
         "fast_mode": fast,
         "distinct_payloads": distinct,
@@ -750,6 +825,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dec.add_argument("--max-dim", type=int, default=1200)
     p_dec.add_argument("--out-dir", type=Path)
     p_dec.add_argument("--fast", action="store_true", help="run high-yield 5-transform tier only (faster triage)")
+    p_dec.add_argument("--no-dedup", action="store_true", help="disable exact-pixel frame deduplication (process every frame)")
 
     return parser
 
@@ -774,7 +850,9 @@ def main() -> int:
                 args.cols, args.rows, args.pad, args.upscale, not args.no_sheet, args.force,
             )
         elif args.command == "decode-carriers":
-            res = decode_carriers(args.file, not args.first_frame_only, args.max_dim, args.out_dir, args.fast)
+            res = decode_carriers(
+                args.file, not args.first_frame_only, args.max_dim, args.out_dir, args.fast, not args.no_dedup
+            )
         else:
             return 2
         print(json.dumps(res, ensure_ascii=False, indent=2))
