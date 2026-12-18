@@ -27,18 +27,22 @@ Identify the requested granularity, relevant date and viewpoint relationship.
 An upload date differs from a capture date. Use the supplied context without
 creating a formal intake record for a simple lookup.
 
-Preserve the original. Prefer its bytes to a screenshot when available. Inspect
-metadata, edit/export signals or keyframes when they can answer or falsify the
-question. Record hashes, dimensions and transformations for a reproducible case
-or when provenance is disputed; do not require a separate file operation for
-every ordinary visual lookup. Missing metadata does not establish fabrication.
+Preserve the original. Prefer its bytes to a screenshot when available. Run
+`scripts/media_forensics.py inspect` for hashes, EXIF/GPS/XMP/C2PA, PNG text
+chunks, trailing payloads and multi-frame extraction when provenance, hidden
+carriers or metadata could change the answer; see
+[forensic solvers](../references/forensic-solvers.md). Missing metadata does not
+establish fabrication.
 
 ## 2. Inspect before committing to a hypothesis
 
 Start with a brief full-frame pass: foreground/background, permanent objects,
 text, roads, terrain, occlusion, reflections and obvious contradictions. Then
-inspect the most informative regions, often two or three, as needed. Record raw
-observations separately from interpretations and retain consequential ambiguity.
+inspect the most informative regions at native 1:1 resolution using
+`scripts/visual_ops.py grid`, `crop`, `rectify` (4-point perspective un-warp for
+angled signs/plaques), `variants` or `decode-carriers` instead of guessing
+blurred characters from downsampled frames. Record raw observations separately
+from interpretations and retain consequential ambiguity.
 
 Expand to a grid, additional crops or the full
 [visual clue taxonomy](../references/visual-clue-taxonomy.md) only when the scene
@@ -86,10 +90,13 @@ only if its coverage can add useful evidence. Batch independent checks when the
 host tools support it; dependent checks wait for the evidence they need.
 
 Keep a credible alternative when ambiguity exists. Do not invent two to five
-candidates after a direct exact match. For each live candidate, keep only its
-support, strongest contradiction and cheapest decisive test. Use
-[the candidate matrix](../templates/location-candidate-matrix.csv) for genuinely
-complex comparisons; do not score every candidate against every minor clue.
+candidates after a direct exact match. For multi-clue spatial filtering, compile
+bounded OpenStreetMap intersections via `scripts/overpass_compiler.py query`
+instead of repeating vague text searches. For complex comparisons, run
+`scripts/visual_case.py adjudicate` on
+[the candidate matrix](../templates/location-candidate-matrix.csv) so verified
+direct contradictions (`-2`) trigger a hard falsification veto and copied
+lineages are deduplicated.
 
 Multiple pages copying an article, reposting one photograph or using one address
 database count as one lineage. Prefer evidence with distinct mechanisms, such as
@@ -104,9 +111,12 @@ the city is supported.
 
 For a precise location or viewpoint, stop broad search when a candidate is strong
 enough to test directly. Compare exact object shape, wear, plaque placement,
-façade sequence and stable surroundings. Verify the geometry relevant to the
-question: object and camera positions, road/path order, camera side or heading,
-and whether a nearby mailing address describes the street actually asked for.
+façade sequence and stable surroundings. Verify the geometry mathematically with
+`scripts/geo_solver.py` (`bearing`, `triangulate`, `camera-check`, `sun-pos`,
+`shadow-time`, `shadow-locate`) and `scripts/overpass_compiler.py reverse-context
+--camera-heading` to establish camera/object/road order, left-to-right landmark
+consistency and the street behind the photographer. In Deep mode, challenge the
+leading claim with the [adversarial prosecutor](../references/adversarial-prosecutor.md).
 
 Use the smallest suitable spatial evidence set: official map, street imagery,
 satellite view, building footprint, address record or another documented view.

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 2.0.0
+
+- **L1 Offline Media Forensics (`scripts/media_forensics.py`)**: Added deterministic binary triage (SHA-256/SHA-1/MD5, magic-vs-extension checks, EXIF/GPS/XMP/DJI/C2PA extraction, PNG `tEXt`/`zTXt`/`iTXt`/`acTL` parsing, trailing polyglot payload detection & extraction, multi-frame extraction, PDF metadata/URI carving, perceptual `dHash`/`aHash` image comparison, and Error Level Analysis heatmaps with provenance sidecars).
+- **L1 Active Visual Microscope (`scripts/visual_ops.py`)**: Added annotated coordinate grid overlays (`A1..D4`), native 1:1 deterministic crops with optical/channel/Otsu/CLAHE enhancements, pure-Python + Pillow 4-point projective homography rectification for angled signs/plaques, multi-variant contact sheets, and multi-transform/multi-frame structured visual carrier decoding (`decode-carriers`).
+- **L2 Astronomical & Camera Geometry Solver (`scripts/geo_solver.py`)**: Added pure-Python NOAA/Meeus solar position, inverse shadow-to-time window solving, inverse shadow-to-Earth-coordinate solving with uncertainty bounding boxes, geodesic bearing/behind-photographer geometry, two-landmark spherical ray triangulation, left-to-right visual landmark consistency checking, and EXIF FOV/distance estimation.
+- **L2 OSM Overpass Spatial Topology Compiler (`scripts/overpass_compiler.py`)**: Added bounded multi-constraint spatial intersection compiler with 40+ built-in OSINT presets (`--anchor` + repeatable `--near FEATURE:RADIUS_M`), dry-run default with optional `--execute`, and camera-heading sector classification (`AHEAD`/`BEHIND`/`LEFT`/`RIGHT`) for surrounding roads and POIs.
+- **L3 Zero-Key Primary-Source Probe (`scripts/osint_probe.py`)**: Added concurrent public-only probes for Wayback Machine CDX historical captures, IANA RDAP + DoH DNS + `crt.sh` Certificate Transparency + live TLS leaf certs, RIPEstat IP/ASN/rDNS, GLEIF LEI + Wikidata entity registries, SSRF private-IP guards, direct `evidence_ledger.py add-batch` JSONL export, and offline URL canonicalization & source-lineage collapse auditing.
+- **L4 Hard Falsification Veto & Adjudication (`scripts/visual_case.py`)**: Added `adjudicate` and `score --veto` to strictly quarantine candidates with weighted direct contradictions (`-2`) as `FALSIFIED`, deduplicate copied `source_lineage` support rows, compute relative Bayesian support across viable candidates, and identify the top separating discriminator while keeping legacy `score` output backward-compatible.
+- **L5 Word-Boundary BM25 Catalog Retrieval (`scripts/cataloglib.py`, `search_catalog.py`, `select_tools.py`)**: Fixed short-token substring false matches (e.g. `ip` matching `wikipedia`/`description`), added corpus BM25 IDF weighting, and expanded Chinese OSINT query expansions from 29 to 59 concepts.
+- **L6 Adversarial Prosecutor & Pivot/Habitat Atlas**: Added `references/adversarial-prosecutor.md` (parallel lanes + zero-narrative fresh-context red-team falsification), `references/pivot-habitat-atlas.md` (entity pivot graph + regional/specialist producer habitats), and `references/forensic-solvers.md`, routed conditionally from `SKILL.md` without adding overhead to `Lookup` tasks.
+
 ## 1.6.1
 
 - Single evidence entries now use the same header validation, newline handling and atomic writes as batch entries.

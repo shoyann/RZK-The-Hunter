@@ -1,7 +1,7 @@
 {
   "name": "awesome-osint-operator",
   "display_name": "Awesome OSINT Operator",
-  "version": "1.6.1",
+  "version": "2.0.0",
   "entrypoint": "SKILL.md",
   "languages": [
     "en",
@@ -36,6 +36,19 @@
     "stage-scoped-tool-selection",
     "batch-evidence-logging",
     "quick-visual-case",
-    "visual-evidence-board"
+    "visual-evidence-board",
+    "offline-media-forensics",
+    "active-visual-microscope",
+    "perspective-rectification",
+    "multi-transform-carrier-decoding",
+    "solar-chrono-geolocation",
+    "camera-ray-triangulation",
+    "overpass-spatial-topology",
+    "zero-key-primary-probes",
+    "url-lineage-deduplication",
+    "hard-veto-candidate-adjudication",
+    "bm25-word-boundary-catalog",
+    "adversarial-prosecutor-protocol",
+    "pivot-habitat-atlas"
   ]
 }

@@ -3,7 +3,7 @@ name: awesome-osint-operator
 description: Conduct scoped public-source investigations, provenance checks, and evidence-based OSINT research. Use for explicit investigations or disputed claims needing source verification; not routine coding, writing, or ordinary factual questions unless the user asks to use The Hunter.
 license: CC-BY-SA-4.0
 metadata:
-  version: 1.6.1
+  version: 2.0.0
 ---
 
 # The Hunter
@@ -24,7 +24,9 @@ for the mode, bounded collection budget and stopping rules:
 - **Deep:** linked artifacts, difficult historical reconstruction, precise
   geolocation, or a requested full investigation. Add
   [hypothesis convergence](references/hypothesis-convergence.md) for evidence
-  queues, hypotheses and the precise-conclusion gate.
+  queues, hypotheses and the precise-conclusion gate, and use
+  [adversarial prosecutor](references/adversarial-prosecutor.md) for parallel
+  lanes and fresh-context falsification before finalizing precise claims.
 
 Upgrade only when the evidence gap requires it. A request for a plan or tool list
 does not authorize executing that plan. Ordinary work outside this skill's scope
@@ -61,7 +63,13 @@ or an ordinary human checkpoint; never automate bypass or transfer session mater
 
 Workflow stages are options for the current question, not a completion checklist.
 At a consequential branch or stall, consult
-[adaptive strategy](references/adaptive-investigation-strategy.md). Use
+[adaptive strategy](references/adaptive-investigation-strategy.md) and, when
+ordinary search misses primary records or regional ecosystems,
+[pivot and habitat atlas](references/pivot-habitat-atlas.md). For local media
+forensics, active visual crops/rectification/carrier decoding, solar/camera
+geometry math, OSM Overpass spatial queries, primary-source probes, URL lineage
+deduplication or hard-veto candidate adjudication, read
+[forensic solvers](references/forensic-solvers.md). Use
 [confidence guidance](references/evidence-confidence.md) when labels are unclear.
 Do not reread unchanged references or load the entire catalog/source snapshot.
 

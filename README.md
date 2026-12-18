@@ -7,7 +7,7 @@
 **A parasitic investigation skill for AI agents.**<br>
 Adaptive research · verified sources · traceable evidence
 
-![Release](https://img.shields.io/badge/release-v1.6.1-A23B46?style=flat-square&labelColor=2B2F33)
+![Release](https://img.shields.io/badge/release-v2.0.0-A23B46?style=flat-square&labelColor=2B2F33)
 ![Discipline](https://img.shields.io/badge/discipline-OSINT-2F6F7E?style=flat-square&labelColor=2B2F33)
 ![Handling](https://img.shields.io/badge/handling-public_sources_only-A4772B?style=flat-square&labelColor=2B2F33)
 ![Runtime](https://img.shields.io/badge/runtime-agent_native-5D7048?style=flat-square&labelColor=2B2F33)
@@ -35,7 +35,7 @@ The Hunter is an open-source intelligence (OSINT) skill for AI agents. Give it a
 | Does this photograph support its caption? | Compare visible details with reference images and check the date and viewpoint. [Visual evidence workflow](workflows/image-video-geolocation.md) |
 | How has this domain changed? | Examine DNS records, certificates and archived pages. [Infrastructure workflow](workflows/domain-infrastructure.md) |
 
-A narrow lookup can end with a citation and a short answer. For a longer investigation, the agent can keep a CSV evidence ledger or create a visual comparison with source credits. [Worked examples](examples/README.md) · [Visual evidence boards](references/visual-evidence-board.md)
+A narrow lookup can end with a citation and a short answer. For complex investigations, v2.0 equips the agent with deterministic forensic & mathematical solvers — offline media/metadata/carrier forensics (`media_forensics.py`), an active visual microscope with perspective rectification (`visual_ops.py`), pure-Python NOAA solar chrono-geolocation and camera ray geometry (`geo_solver.py`), an OSM Overpass spatial topology compiler (`overpass_compiler.py`), zero-key primary-source probes and URL lineage deduplication (`osint_probe.py`), hard-veto Bayesian candidate adjudication (`visual_case.py adjudicate`), and a fresh-context Adversarial Prosecutor protocol. [Forensic solvers](references/forensic-solvers.md) · [Adversarial prosecutor](references/adversarial-prosecutor.md) · [Pivot & habitat atlas](references/pivot-habitat-atlas.md) · [Worked examples](examples/README.md) · [Visual evidence boards](references/visual-evidence-board.md)
 
 ## Working with evidence
 
@@ -45,6 +45,6 @@ In OSINT challenge runs, the host model using The Hunter and its available tools
 
 ## Project details
 
-Release: `v1.6.1` · [Changelog](CHANGELOG.md)
+Release: `v2.0.0` · [Changelog](CHANGELOG.md)
 
 The tool catalog is adapted from [Awesome OSINT](https://github.com/jivoi/awesome-osint). The attribution file records the source snapshot date and SHA-256 digest. [Attribution](ATTRIBUTION.md) · [CC BY-SA 4.0 license](LICENSE.txt)

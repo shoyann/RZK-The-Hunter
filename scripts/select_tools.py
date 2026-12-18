@@ -7,7 +7,7 @@ import re
 import sys
 from pathlib import Path
 
-from cataloglib import (add_json_arguments, load_catalog, positive_int, project_tool,
+from cataloglib import (add_json_arguments, build_idf, load_catalog, positive_int, project_tool,
                         score_tool, validate_json_arguments)
 
 # Each stage is: title, search query, allowed categories, preferred catalog names.
@@ -144,6 +144,7 @@ def main() -> int:
                   'Use --stage for another evidence need, or --all-stages for the full bundle.')
         print(notice, file=sys.stderr if args.json else sys.stdout)
     catalog = load_catalog(args.catalog)
+    idf = build_idf(catalog['tools'])
     output = []
     used_domains = set()
     for stage, query, categories, preferred in stages:
@@ -154,7 +155,7 @@ def main() -> int:
                 continue
             if tool['category'] not in categories:
                 continue
-            score = score_tool(tool, query)
+            score = score_tool(tool, query, idf=idf)
             bonus = 100 * preferred_rank.get(tool['name'].casefold(), 0)
             if score > 0 or bonus:
                 candidates.append((score + bonus, tool))

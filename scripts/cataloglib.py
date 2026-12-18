@@ -3,8 +3,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 import unicodedata
+from collections import Counter
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -118,19 +120,34 @@ KEYWORD_TAGS = [
 
 CHINESE_EXPANSIONS = {
     '域名': 'domain dns whois rdap certificate ip infrastructure',
-    '网站': 'website domain web archive search', '证书': 'certificate ssl tls transparency',
-    '历史': 'history archive wayback historical', '用户名': 'username nickname handle social account',
+    '网站': 'website domain web archive search', '证书': 'certificate ssl tls transparency crt',
+    '历史': 'history archive wayback historical', '快照': 'archive wayback snapshot capture historical',
+    '存档': 'archive wayback historical capture', '用户名': 'username nickname handle social account',
     '账号': 'account username social profile', '社交': 'social media network profile',
     '人物': 'people public records biography', '邮箱': 'email mail breach validation',
     '邮件': 'email mail', '电话': 'phone number', '手机': 'phone mobile number',
     '公司': 'company business registry corporate', '企业': 'company business registry corporate',
-    '图片': 'image reverse image metadata exif', '照片': 'image photo reverse metadata exif',
-    '视频': 'video keyframe verification', '地理': 'geospatial map geolocation location',
-    '定位': 'geolocation location map', '地图': 'map geospatial satellite',
+    '股权': 'company ownership subsidiaries corporate registry', '法人': 'company registry legal entity corporate',
+    '制裁': 'sanctions corporate compliance registry', '法院': 'court legal records filings',
+    '裁判': 'court legal filings public records', '专利': 'patent intellectual property academic',
+    '商标': 'trademark company brand registry', '图片': 'image reverse image metadata exif',
+    '照片': 'image photo reverse metadata exif', '视频': 'video keyframe verification',
+    '地理': 'geospatial map geolocation location', '定位': 'geolocation location map',
+    '地图': 'map geospatial satellite', '卫星': 'satellite imagery geospatial earth map',
+    '航拍': 'aerial satellite imagery map geospatial', '街景': 'street view mapillary geolocation map',
+    '阴影': 'sun shadow azimuth geolocation suncalc', '太阳': 'sun shadow azimuth suncalc geolocation',
+    '车牌': 'vehicle license plate registration', '车辆': 'vehicle automobile registration',
+    '船舶': 'maritime vessel ship ais tracking', '海事': 'maritime vessel ship ais',
+    '航空': 'aviation flight aircraft adsb', '航班': 'flight aircraft aviation adsb',
+    '二维码': 'qr barcode image analysis forensics', '元数据': 'exif metadata forensics image',
+    '取证': 'forensics metadata image analysis verification', '篡改': 'forensics manipulation verification image',
     '新闻': 'news media', '核查': 'fact checking verification', '事实': 'fact checking verification',
+    '谣言': 'fact checking verification misinformation', '时间线': 'timeline archive history verification',
     '威胁': 'threat intelligence cti ioc', '漏洞': 'cve vulnerability threat',
     '恶意软件': 'malware threat intelligence', '文档': 'document pdf slides',
     '监控': 'monitoring alerts rss change detection', '代码': 'code search repository github',
+    '图谱': 'graph network analysis visualization', '基础设施': 'infrastructure domain ip asn bgp dns',
+    '反查': 'reverse lookup search investigation', '开源情报': 'osint intelligence investigation',
 }
 
 def clean_heading(raw: str) -> str:
@@ -217,27 +234,72 @@ def expand_query(query: str) -> str:
     extra = [v for k, v in CHINESE_EXPANSIONS.items() if k in query]
     return query + (' ' + ' '.join(extra) if extra else '')
 
-def score_tool(tool: dict, query: str) -> float:
-    q = normalize(expand_query(query))
-    tokens = [t for t in q.split() if len(t) > 1]
-    if not tokens: return 0.0
-    fields = {
+def _tool_fields(tool: dict) -> dict[str, str]:
+    return {
         'name': normalize(tool.get('name', '')),
         'category': normalize(tool.get('category', '') + ' ' + tool.get('subcategory', '')),
         'description': normalize(tool.get('description', '')),
         'tags': normalize(' '.join(tool.get('tags', []))),
         'domain': normalize(tool.get('domain', '')),
     }
-    weights = {'name': 8, 'category': 6, 'description': 3, 'tags': 4, 'domain': 2}
+
+
+def build_idf(tools: list[dict]) -> dict[str, float]:
+    """Compute BM25-style inverse document frequency weights across a tool catalog."""
+    n = len(tools)
+    if n == 0:
+        return {}
+    df: Counter[str] = Counter()
+    for tool in tools:
+        doc_tokens: set[str] = set()
+        for text in _tool_fields(tool).values():
+            doc_tokens.update(t for t in text.split() if len(t) > 1)
+        for tok in doc_tokens:
+            df[tok] += 1
+    return {tok: math.log(1.0 + (n - count + 0.5) / (count + 0.5)) for tok, count in df.items()}
+
+
+def _token_field_match(token: str, field_text: str, field_tokens: list[str]) -> float:
+    """Word-boundary aware token match; prevents short tokens like 'ip' matching 'wikipedia'."""
+    if not field_tokens:
+        return 0.0
+    if token in field_tokens:
+        return 1.0
+    # Allow stem/prefix matches for meaningful longer tokens (>=4 chars), never mid-word substrings.
+    if len(token) >= 4:
+        for word in field_tokens:
+            if word.startswith(token) or (len(word) >= 4 and token.startswith(word)):
+                return 0.65
+    return 0.0
+
+
+def score_tool(tool: dict, query: str, idf: dict[str, float] | None = None) -> float:
+    q = normalize(expand_query(query))
+    tokens = list(dict.fromkeys(t for t in q.split() if len(t) > 1))
+    if not tokens:
+        return 0.0
+    fields = _tool_fields(tool)
+    tokenized = {k: v.split() for k, v in fields.items()}
+    weights = {'name': 8.0, 'category': 6.0, 'description': 3.0, 'tags': 4.0, 'domain': 2.0}
+    default_idf = (max(idf.values()) if idf else 1.0)
     score = 0.0
     for token in tokens:
+        rarity = idf.get(token, default_idf) if idf is not None else 1.0
         for field, text in fields.items():
-            if token in text:
-                score += weights[field]
-                if text.startswith(token): score += 0.5
+            match_strength = _token_field_match(token, text, tokenized[field])
+            if match_strength > 0.0:
+                score += weights[field] * match_strength * rarity
+                if text.startswith(token):
+                    score += 0.5 * rarity
     phrase = normalize(query)
-    if phrase and phrase in fields['name']: score += 12
-    if phrase and phrase in fields['description']: score += 5
+    if phrase:
+        # Word-bounded exact phrase match
+        phrase_re = re.compile(rf'(?<!\w){re.escape(phrase)}(?!\w)')
+        if phrase_re.search(fields['name']):
+            score += 12.0
+        if phrase_re.search(fields['description']):
+            score += 5.0
     # Risk preference ranks relevant matches; it must not create a match.
-    if score > 0 and tool.get('risk_tier') == 'low': score += 0.4
+    if score > 0 and tool.get('risk_tier') == 'low':
+        score += 0.4
     return score

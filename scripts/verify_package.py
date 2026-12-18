@@ -184,6 +184,38 @@ def verify_evidence_board_package(errors: list[str]) -> None:
         errors.append(f'Evidence board package check failed: {exc}')
 
 
+def verify_v2_sherlock_package(errors: list[str]) -> None:
+    """Ensure all v2.0 forensic, spatial, probe, prosecutor and habitat modules stay packaged."""
+    required = {
+        'references/forensic-solvers.md',
+        'references/adversarial-prosecutor.md',
+        'references/pivot-habitat-atlas.md',
+        'scripts/media_forensics.py',
+        'scripts/visual_ops.py',
+        'scripts/geo_solver.py',
+        'scripts/overpass_compiler.py',
+        'scripts/osint_probe.py',
+        'tests/test_v2_forensics.py',
+        'tests/test_v2_geo_overpass.py',
+        'tests/test_v2_probe_and_adjudication.py',
+    }
+    try:
+        entries = set((ROOT / 'manifest.txt').read_text(encoding='utf-8').splitlines())
+        for rel in sorted(required):
+            if rel not in entries or not (ROOT / rel).is_file():
+                errors.append(f'v2.0 resource missing from package: {rel}')
+        skill = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
+        for route in (
+            'references/forensic-solvers.md',
+            'references/adversarial-prosecutor.md',
+            'references/pivot-habitat-atlas.md',
+        ):
+            if route not in skill:
+                errors.append(f'SKILL.md missing v2.0 route: {route}')
+    except Exception as exc:
+        errors.append(f'v2.0 package check failed: {exc}')
+
+
 def main() -> int:
     errors: list[str] = []
     manifest = ROOT / 'manifest.txt'
@@ -206,6 +238,7 @@ def main() -> int:
     verify_strategy_package(errors)
     verify_execution_package(errors)
     verify_evidence_board_package(errors)
+    verify_v2_sherlock_package(errors)
 
     try:
         catalog = json.loads((ROOT / 'references/catalog.json').read_text(encoding='utf-8'))
